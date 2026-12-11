@@ -1,7 +1,30 @@
+import os
 import hashlib
 from datetime import datetime
 import matplotlib.pyplot as plt
+import matplotlib.font_manager as fm
 from matplotlib.patches import FancyBboxPatch
+
+
+def configure_korean_font():
+    for path in [
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    ]:
+        if os.path.exists(path):
+            fm.fontManager.addfont(path)
+            plt.rcParams["font.family"] = fm.FontProperties(fname=path).get_name()
+            plt.rcParams["axes.unicode_minus"] = False
+            return
+    for font in fm.fontManager.ttflist:
+        if any(k in font.name for k in ["NanumGothic", "Malgun Gothic", "AppleGothic", "Noto Sans CJK KR"]):
+            plt.rcParams["font.family"] = font.name
+            plt.rcParams["axes.unicode_minus"] = False
+            return
+    plt.rcParams["axes.unicode_minus"] = False
+
+
+configure_korean_font()
 
 
 def build_alias_map(member_list: list) -> dict:
@@ -24,6 +47,7 @@ def mask_text_names(text: str, privacy_mode: bool, alias_map: dict) -> str:
 
 
 def render_system_architecture_diagram():
+    configure_korean_font()
     fig, ax = plt.subplots(figsize=(11.5, 4.3))
     ax.set_xlim(0, 12)
     ax.set_ylim(0, 4.5)
@@ -71,6 +95,7 @@ def render_system_architecture_diagram():
 
 
 def render_contribution_donut(d_members: list, shares: list, total_hours: float):
+    configure_korean_font()
     fig_pie, ax_pie = plt.subplots(figsize=(5.3, 3.9))
     palette = ["#2563EB", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899", "#06B6D4"][:len(d_members)]
     if sum(shares) > 0:
@@ -94,6 +119,7 @@ def render_contribution_donut(d_members: list, shares: list, total_hours: float)
 
 
 def render_progress_comparison_bar(d_members: list, avgs: list, shares: list, target_progress: int):
+    configure_korean_font()
     fig_bar, ax_bar = plt.subplots(figsize=(6.0, 3.9))
     x = range(len(d_members))
     bars1 = ax_bar.bar([i - 0.18 for i in x], avgs, width=0.35, label="평균 진행률(%)", color="#3B82F6")
@@ -112,6 +138,7 @@ def render_progress_comparison_bar(d_members: list, avgs: list, shares: list, ta
 
 
 def render_task_timeline(enriched_records: list, privacy_mode: bool, alias_map: dict):
+    configure_korean_font()
     sorted_tasks = sorted(enriched_records, key=lambda x: x["due_date"], reverse=True)
     labels = [f"[{display_name(r['member'], privacy_mode, alias_map)}] {r['task'][:15]} ({r['due_date'][5:]})" for r in sorted_tasks]
     prog_vals = [r["progress"] for r in sorted_tasks]
