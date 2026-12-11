@@ -1,64 +1,182 @@
-# src/storage_module.py - 14주차 고도화: 저장, 실시간 수정·삭제 및 멀티 팀 파일 지원
-import csv
 import os
+import csv
+import io
+import hashlib
+from datetime import datetime
+from input_module import infer_importance, infer_hours, infer_key_deliverable
 
-DEFAULT_FILE = "data/study_log.csv"
-FIELDS = ["member", "task", "due_date", "progress", "memo"]
+FIELDNAMES = [
+    "member", "task", "due_date", "progress", "importance",
+    "est_hours", "is_key_deliverable", "evidence_url", "url_status", "verified_by", "memo"
+]
+NOTIFY_FIELDS = ["timestamp", "team", "target_member", "alert_type", "message"]
+RECEIPT_FIELDS = ["team", "receipt_hash"]
+ANON_FIELDS = ["eval_date", "team", "responsibility", "collaboration", "communication", "comment"]
+META_FIELDS = ["team", "invite_code", "pm_pin"]
+ROSTER_FIELDS = ["team", "member_name"]
+AUDIT_FIELDS = ["timestamp", "team", "actor_role", "action_type", "target", "detail"]
 
 
-def save_record(record, file_path=DEFAULT_FILE):
-    """팀플 태스크 기록 1건을 지정된 CSV 파일 끝에 덧붙인다."""
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    is_new = not os.path.exists(file_path)
-    with open(file_path, "a", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
-        if is_new:
-            writer.writeheader()
-        writer.writerow(record)
-    return True
+def _normalize_row(row: dict) -> dict:
+    return {
+        "member": str(row.get("member", "")).strip(),
+        "task": str(row.get("task", "")).strip(),
+        "due_date": str(row.get("due_date", "")).strip(),
+        "progress": max(0, min(100, int(float(row.get("progress", 0))))),
+        "importance": infer_importance(row),
+        "est_hours": infer_hours(row),
+        "is_key_deliverable": infer_key_deliverable(row),
+        "evidence_url": str(row.get("evidence_url", "")).strip(),
+        "url_status": str(row.get("url_status", "")).strip(),
+        "verified_by": str(row.get("verified_by", "")).strip(),
+        "memo": str(row.get("memo", "")).strip(),
+    }
 
 
-def overwrite_records(records, file_path=DEFAULT_FILE):
-    """수정·삭제된 전체 기록 리스트를 CSV 파일에 다시 저장한다."""
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    with open(file_path, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS)
+def load_records(csv_path: str) -> list:
+    if not os.path.exists(csv_path):
+        return []
+    records = []
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if not row.get("member") or not row.get("task"):
+                continue
+            records.append(_normalize_row(row))
+    return records
+
+
+def save_records(records: list, csv_path: str):
+    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+    with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
         writer.writeheader()
-        writer.writerows(records)
+        for r in records:
+            writer.writerow({
+                "member": str(r.get("member", "")).strip(),
+                "task": str(r.get("task", "")).strip(),
+                "due_date": str(r.get("due_date", "")).strip(),
+                "progress": int(r.get("progress", 0)),
+                "importance": int(r.get("importance", 3)),
+                "est_hours": float(r.get("est_hours", 3.0)),
+                "is_key_deliverable": "1" if r.get("is_key_deliverable") else "0",
+                "evidence_url": str(r.get("evidence_url", "")).strip(),
+                "url_status": str(r.get("url_status", "")).strip(),
+                "verified_by": str(r.get("verified_by", "")).strip(),
+                "memo": str(r.get("memo", "")).strip(),
+            })
 
 
-def update_progress(file_path=DEFAULT_FILE):
-    """터미널(CLI)에서 태스크 번호를 선택해 진행률과 메모를 수정한다."""
-    if not os.path.exists(file_path):
-        print("저장된 데이터가 없습니다.")
-        return False
+def parse_uploaded_csv(raw_bytes: bytes) -> list:
+    raw = raw_bytes.decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(raw))
+    records = []
+    for row in reader:
+        if not row.get("member") or not row.get("task"):
+            continue
+        records.append(_normalize_row(row))
+    return records
 
-    with open(file_path, "r", encoding="utf-8-sig") as f:
-        records = list(csv.DictReader(f))
 
-    print("\n=== 현재 등록된 팀플 태스크 목록 ===")
-    for idx, r in enumerate(records, start=1):
-        print(f"[{idx}] {r['member']} | {r['task']} | 마감: {r['due_date']} | 진행률: {r['progress']}% ({r['memo']})")
+def load_csv_rows(csv_path: str) -> list:
+    if not os.path.exists(csv_path):
+        return []
+    with open(csv_path, "r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
 
-    try:
-        choice = int(input("\n수정할 태스크 번호를 입력하세요 (취소=0): "))
-        if choice == 0 or not (1 <= choice <= len(records)):
-            print("수정을 취소했습니다.")
-            return False
 
-        new_prog = int(input("새로운 진행률 (0~100): "))
-        if not (0 <= new_prog <= 100):
-            print("0~100 사이의 숫자만 입력 가능합니다.")
-            return False
+def append_csv_row(csv_path: str, fieldnames: list, row_dict: dict):
+    os.makedirs(os.path.dirname(csv_path), exist_ok=True)
+    file_exists = os.path.exists(csv_path)
+    with open(csv_path, "a", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if not file_exists:
+            writer.writeheader()
+        writer.writerow(row_dict)
 
-        new_memo = input("변경 메모 (엔터 시 기존 메모 유지): ").strip()
-        records[choice - 1]["progress"] = str(new_prog)
-        if new_memo:
-            records[choice - 1]["memo"] = new_memo
 
-        overwrite_records(records, file_path)
-        print(f"수정 완료 -> [{records[choice - 1]['member']}] '{records[choice - 1]['task']}' 진행률 {new_prog}%")
+def hash_pin(raw_pin: str) -> str:
+    clean = str(raw_pin).strip()
+    if not clean:
+        return ""
+    return "sha256:" + hashlib.sha256(clean.encode("utf-8")).hexdigest()
+
+
+def verify_pin(entered: str, stored: str) -> bool:
+    if not stored:
         return True
-    except ValueError:
-        print("숫자만 입력해 주세요.")
-        return False
+    if stored.startswith("sha256:"):
+        return hash_pin(entered) == stored
+    return str(entered).strip() == str(stored).strip()
+
+
+def get_team_security(meta_csv: str, team_label: str) -> dict:
+    rows = load_csv_rows(meta_csv)
+    for r in reversed(rows):
+        if r.get("team") == team_label:
+            return {
+                "invite_code": str(r.get("invite_code", "")).strip(),
+                "pm_pin": str(r.get("pm_pin", "")).strip(),
+            }
+    return {"invite_code": "", "pm_pin": ""}
+
+
+def set_team_security(meta_csv: str, team_label: str, invite_code: str, pm_pin: str):
+    append_csv_row(
+        meta_csv,
+        META_FIELDS,
+        {
+            "team": team_label,
+            "invite_code": str(invite_code).strip(),
+            "pm_pin": hash_pin(pm_pin) if str(pm_pin).strip() else "",
+        },
+    )
+
+
+def get_team_roster(roster_csv: str, team_label: str, records: list) -> list:
+    roster_rows = [r for r in load_csv_rows(roster_csv) if r.get("team") == team_label]
+    ordered = []
+    seen = set()
+    for r in roster_rows:
+        name = str(r.get("member_name", "")).strip()
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    for rec in records:
+        name = str(rec.get("member", "")).strip()
+        if name and name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
+def add_roster_member(roster_csv: str, team_label: str, member_name: str):
+    clean = str(member_name).strip()
+    if not clean:
+        return
+    existing = [
+        r for r in load_csv_rows(roster_csv)
+        if r.get("team") == team_label and r.get("member_name", "").strip() == clean
+    ]
+    if not existing:
+        append_csv_row(roster_csv, ROSTER_FIELDS, {"team": team_label, "member_name": clean})
+
+
+def build_eval_receipt_hash(team_label: str, evaluator_name: str, target_name: str) -> str:
+    raw = f"{team_label}::{evaluator_name.strip()}::{target_name.strip()}::ANON_RECEIPT_2026".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def log_audit_event(audit_csv: str, team_label: str, actor_role: str, action_type: str, target: str, detail: str):
+    append_csv_row(
+        audit_csv,
+        AUDIT_FIELDS,
+        {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "team": team_label,
+            "actor_role": actor_role,
+            "action_type": action_type,
+            "target": target,
+            "detail": detail,
+        },
+    )

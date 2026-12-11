@@ -1,56 +1,104 @@
-# src/input_module.py - 팀플 태스크 기록 1건을 입력받는 모듈 (12주차)
-from datetime import datetime  # 마감일(YYYY-MM-DD) 형식을 검증하기 위한 표준 라이브러리
+import re
+import urllib.request
+from datetime import datetime, date
 
 
-def ask_text(question, min_len, max_len):
-    """min_len ~ max_len 글자 수 사이의 문자열이 들어올 때까지 다시 묻는다."""
-    while True:  # 조건에 맞는 글자 수가 입력될 때까지 반복
-        text = input(question).strip()  # 앞뒤 공백을 제거하고 입력받기
-        if min_len <= len(text) <= max_len:  # 글자 수 조건을 만족하면
-            return text  # 입력받은 문자열 반환
-        print(f"{min_len}~{max_len}자 이내로 입력해 주세요.")  # 범위 안내 문구 출력
-
-
-def ask_date(question):
-    """YYYY-MM-DD 형식의 올바른 날짜가 들어올 때까지 다시 묻는다."""
-    while True:  # 올바른 날짜 형식이 입력될 때까지 반복
-        d = input(question).strip()  # 날짜 문자열 입력받기
+def parse_due_date(due_str: str) -> date:
+    clean = str(due_str).strip()
+    for fmt in ("%Y-%m-%d", "%Y.%m.%d", "%Y/%m/%d"):
         try:
-            datetime.strptime(d, "%Y-%m-%d")  # YYYY-MM-DD 형식인지 검증
-            return d  # 형식이 맞으면 날짜 문자열 반환
-        except ValueError:  # 형식이 틀리거나 존재하지 않는 날짜일 때
-            print("YYYY-MM-DD 형식(예: 2026-11-25)으로 입력해 주세요.")
+            return datetime.strptime(clean, fmt).date()
+        except ValueError:
+            continue
+    return date.today()
 
 
-def ask_number(question, low, high):
-    """low ~ high 사이의 정수가 들어올 때까지 다시 묻는다."""
-    while True:  # 올바른 정수가 입력될 때까지 반복
-        try:
-            n = int(input(question))  # 입력받은 글자를 정수로 변환
-            if low <= n <= high:  # 지정된 숫자 범위 안이면
-                return n  # 정수 반환
-            print(f"{low}~{high} 사이의 정수로 입력해 주세요.")  # 범위 초과 안내
-        except ValueError:  # 숫자가 아닌 글자를 입력했을 때
-            print("숫자만 입력해 주세요.")
+def validate_task_input(
+    member: str,
+    task: str,
+    due_date_str: str,
+    progress: int,
+    importance: int = 3,
+    est_hours: float = 3.0,
+) -> tuple[bool, str]:
+    if not str(member).strip():
+        return False, "담당자를 선택해 주세요."
+    if not str(task).strip():
+        return False, "업무명을 입력해 주세요."
+    try:
+        datetime.strptime(str(due_date_str).strip(), "%Y-%m-%d")
+    except ValueError:
+        return False, "마감일 형식이 올바르지 않습니다 (YYYY-MM-DD)."
+    if not (0 <= int(progress) <= 100):
+        return False, "진행률은 0%에서 100% 사이여야 합니다."
+    if not (1 <= int(importance) <= 5):
+        return False, "업무 중요도는 1점에서 5점 사이여야 합니다."
+    if not (0.5 <= float(est_hours) <= 100.0):
+        return False, "예상 소요 시간은 0.5시간에서 100시간 사이여야 합니다."
+    return True, "유효한 입력입니다."
 
 
-def get_record():
-    """팀플 태스크 기록 1건을 입력받아 키 5개 딕셔너리로 돌려준다."""
-    member = ask_text("팀원명 (2~10자): ", 2, 10)  # 필수 팀원명 입력
-    task = ask_text("담당 태스크명 (1~50자): ", 1, 50)  # 필수 태스크명 입력
-    due_date = ask_date("마감일 (YYYY-MM-DD): ")  # 필수 마감일 입력
-    progress = ask_number("진행률 (0~100): ", 0, 100)  # 필수 진행률(%) 입력
-    memo = input("메모 (선택, 엔터=생략): ").strip()  # 선택 메모 입력
-
-    # 키 5개를 가진 딕셔너리 1개로 반환
-    return {
-        "member": member,
-        "task": task,
-        "due_date": due_date,
-        "progress": progress,
-        "memo": memo,
-    }
+def infer_importance(row: dict) -> int:
+    raw_imp = str(row.get("importance", "")).strip()
+    if raw_imp.isdigit():
+        return max(1, min(5, int(raw_imp)))
+    memo = str(row.get("memo", ""))
+    match = re.search(r"가중치\s*(\d)", memo)
+    if match:
+        return max(1, min(5, int(match.group(1))))
+    return 3
 
 
-if __name__ == "__main__":  # 이 파일만 단독 실행했을 때 동작 확인
-    print(get_record())  # 입력받은 딕셔너리 1건 출력
+def infer_hours(row: dict) -> float:
+    raw_h = str(row.get("est_hours", "")).strip()
+    try:
+        val = float(raw_h)
+        if val > 0:
+            return round(min(100.0, val), 1)
+    except ValueError:
+        pass
+    memo = str(row.get("memo", ""))
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:시간|h)", memo, re.IGNORECASE)
+    if match:
+        return round(max(0.5, min(100.0, float(match.group(1)))), 1)
+    return 3.0
+
+
+def infer_key_deliverable(row: dict) -> bool:
+    raw_flag = str(row.get("is_key_deliverable", "")).strip().lower()
+    if raw_flag in ("1", "true", "yes", "y", "주요"):
+        return True
+    if raw_flag in ("0", "false", "no", "n", ""):
+        if str(row.get("evidence_url", "")).strip():
+            return True
+    return False
+
+
+def parse_verifiers(raw_val: str) -> list:
+    if not raw_val:
+        return []
+    return [x.strip() for x in str(raw_val).split("|") if x.strip()]
+
+
+def verify_evidence_url(url: str) -> str:
+    clean = str(url).strip()
+    if not clean:
+        return ""
+    if not re.match(r"^https?://[^\s/$.?#].[^\s]*$", clean, re.IGNORECASE):
+        return "⚠️ URL 형식 오류"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        req = urllib.request.Request(clean, method="HEAD", headers=headers)
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            if 200 <= resp.status < 400:
+                return "✅ 접속 확인됨 (품질은 동료 승인 별도)"
+    except Exception:
+        pass
+    try:
+        req_get = urllib.request.Request(clean, method="GET", headers={**headers, "Range": "bytes=0-512"})
+        with urllib.request.urlopen(req_get, timeout=3.0) as resp:
+            if 200 <= resp.status < 400:
+                return "✅ 접속 확인됨 (품질은 동료 승인 별도)"
+            return f"⚠️ 응답코드 {resp.status}"
+    except Exception:
+        return "🔗 형식 유효 (접속 미확인)"
